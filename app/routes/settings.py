@@ -1091,12 +1091,13 @@ def api_device_type_usage(type_id):
         with get_db_connection(row_factory=sqlite3.Row) as conn:
             cursor = conn.cursor()
             
-            # Получаем устройства с этим типом
+            # Получаем устройства с этим типом (архивные не показываем)
             cursor.execute('''
                 SELECT d.id, d.serial_number, c.id as customer_id, c.name as customer_name, c.phone
                 FROM devices d
                 JOIN customers c ON c.id = d.customer_id
                 WHERE d.device_type_id = ?
+                  AND COALESCE(d.is_deleted, 0) = 0
                 ORDER BY d.created_at DESC
                 LIMIT 50
             ''', (type_id,))
@@ -1109,20 +1110,27 @@ def api_device_type_usage(type_id):
                 JOIN devices d ON d.id = o.device_id
                 JOIN customers c ON c.id = o.customer_id
                 WHERE d.device_type_id = ?
+                  AND COALESCE(d.is_deleted, 0) = 0
+                  AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                 ORDER BY o.created_at DESC
                 LIMIT 50
             ''', (type_id,))
             orders = [dict(row) for row in cursor.fetchall()]
             
-            # Подсчитываем общее количество устройств
-            cursor.execute('SELECT COUNT(*) FROM devices WHERE device_type_id = ?', (type_id,))
+            # Подсчитываем общее количество устройств (без архивных)
+            cursor.execute(
+                'SELECT COUNT(*) FROM devices WHERE device_type_id = ? AND COALESCE(is_deleted, 0) = 0',
+                (type_id,),
+            )
             devices_count = cursor.fetchone()[0]
             
-            # Подсчитываем общее количество заявок
+            # Подсчитываем общее количество активных заявок
             cursor.execute('''
                 SELECT COUNT(*) FROM orders o
                 JOIN devices d ON d.id = o.device_id
                 WHERE d.device_type_id = ?
+                  AND COALESCE(d.is_deleted, 0) = 0
+                  AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
             ''', (type_id,))
             orders_count = cursor.fetchone()[0]
             
@@ -1154,12 +1162,13 @@ def api_device_brand_usage(brand_id):
         with get_db_connection(row_factory=sqlite3.Row) as conn:
             cursor = conn.cursor()
             
-            # Получаем устройства с этим брендом
+            # Получаем устройства с этим брендом (архивные не показываем)
             cursor.execute('''
                 SELECT d.id, d.serial_number, c.id as customer_id, c.name as customer_name, c.phone
                 FROM devices d
                 JOIN customers c ON c.id = d.customer_id
                 WHERE d.device_brand_id = ?
+                  AND COALESCE(d.is_deleted, 0) = 0
                 ORDER BY d.created_at DESC
                 LIMIT 50
             ''', (brand_id,))
@@ -1172,20 +1181,27 @@ def api_device_brand_usage(brand_id):
                 JOIN devices d ON d.id = o.device_id
                 JOIN customers c ON c.id = o.customer_id
                 WHERE d.device_brand_id = ?
+                  AND COALESCE(d.is_deleted, 0) = 0
+                  AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                 ORDER BY o.created_at DESC
                 LIMIT 50
             ''', (brand_id,))
             orders = [dict(row) for row in cursor.fetchall()]
             
-            # Подсчитываем общее количество устройств
-            cursor.execute('SELECT COUNT(*) FROM devices WHERE device_brand_id = ?', (brand_id,))
+            # Подсчитываем общее количество устройств (без архивных)
+            cursor.execute(
+                'SELECT COUNT(*) FROM devices WHERE device_brand_id = ? AND COALESCE(is_deleted, 0) = 0',
+                (brand_id,),
+            )
             devices_count = cursor.fetchone()[0]
             
-            # Подсчитываем общее количество заявок
+            # Подсчитываем общее количество активных заявок
             cursor.execute('''
                 SELECT COUNT(*) FROM orders o
                 JOIN devices d ON d.id = o.device_id
                 WHERE d.device_brand_id = ?
+                  AND COALESCE(d.is_deleted, 0) = 0
+                  AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
             ''', (brand_id,))
             orders_count = cursor.fetchone()[0]
             

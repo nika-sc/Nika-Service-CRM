@@ -859,7 +859,9 @@ class OrderService:
                     customer_was_created = True
                 
                 # 2. Устройство (создаем или находим существующее)
-                devices = Device.get_by_customer_id(customer_id)
+                # include_deleted=True: архивное устройство того же типа/бренда/серийника
+                # восстанавливаем, иначе при каждой новой заявке появлялся бы дубль.
+                devices = Device.get_by_customer_id(customer_id, include_deleted=True)
                 device = None
                 for d in devices:
                     if (d.device_type_id == device_type_id and 
@@ -902,6 +904,11 @@ class OrderService:
                         raise DatabaseError("Ошибка при создании устройства")
                     device_was_created = True
                 else:
+                    if getattr(device, 'is_deleted', 0):
+                        DeviceService.restore_device(device.id)
+                        logger.info(
+                            "Устройство %s возвращено из архива при создании заявки", device.id
+                        )
                     # Обновляем существующее устройство, если изменились поля
                     DeviceService.update_device(
                         device.id,

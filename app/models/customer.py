@@ -113,6 +113,7 @@ class Customer(BaseModel):
                         COUNT(DISTINCT o.id) as orders_count
                     FROM customers c
                     LEFT JOIN devices d ON d.customer_id = c.id
+                        AND COALESCE(d.is_deleted, 0) = 0
                     LEFT JOIN orders o ON o.customer_id = c.id
                         AND (o.hidden = 0 OR o.hidden IS NULL)
                         AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
@@ -313,6 +314,7 @@ class Customer(BaseModel):
             'portal_password_hash': bool(self.portal_password_hash),  # Только флаг наличия, не сам хеш
             'portal_password_changed': self.portal_password_changed,
             'customer_kind': self.customer_kind or 'person',
+            'is_deleted': int(self.is_deleted or 0),
             'inn': self.inn,
             'kpp': self.kpp,
             'ogrn': self.ogrn,

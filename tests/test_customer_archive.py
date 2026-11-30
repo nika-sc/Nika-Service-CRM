@@ -43,7 +43,8 @@ CREATE TABLE customers (
 );
 CREATE TABLE devices (
     id INTEGER PRIMARY KEY,
-    customer_id INTEGER
+    customer_id INTEGER,
+    is_deleted INTEGER DEFAULT 0
 );
 CREATE TABLE orders (
     id INTEGER PRIMARY KEY,

@@ -207,6 +207,7 @@ class CustomerQueries:
                         MAX(o.created_at) AS last_order_date
                     FROM customers AS c
                     LEFT JOIN devices AS d ON d.customer_id = c.id
+                        AND COALESCE(d.is_deleted, 0) = 0
                     LEFT JOIN orders AS o ON o.customer_id = c.id
                         AND (o.hidden = 0 OR o.hidden IS NULL)
                         AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
@@ -252,12 +253,13 @@ class CustomerQueries:
             raise
     
     @staticmethod
-    def get_customer_statistics(customer_id: int) -> Dict:
+    def get_customer_statistics(customer_id: int, include_deleted: bool = False) -> Dict:
         """
         Получает статистику по клиенту.
         
         Args:
             customer_id: ID клиента
+            include_deleted: считать статистику и для архивного клиента
             
         Returns:
             Словарь со статистикой
@@ -265,6 +267,9 @@ class CustomerQueries:
         try:
             with get_db_connection(row_factory=sqlite3.Row) as conn:
                 cursor = conn.cursor()
+                
+                # Архивный клиент по умолчанию не виден; include_deleted нужен для его карточки.
+                deleted_clause = "" if include_deleted else " AND COALESCE(c.is_deleted, 0) = 0"
                 
                 # Основная статистика
                 cursor.execute('''
@@ -292,12 +297,13 @@ class CustomerQueries:
                         ), 0) AS total_amount
                     FROM customers AS c
                     LEFT JOIN devices AS d ON d.customer_id = c.id
+                        AND COALESCE(d.is_deleted, 0) = 0
                     LEFT JOIN orders AS o ON o.customer_id = c.id
                         AND (o.hidden = 0 OR o.hidden IS NULL)
                         AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                     LEFT JOIN order_statuses AS os ON os.id = o.status_id
                     LEFT JOIN payments AS p ON p.order_id = o.id
-                    WHERE c.id = ? AND COALESCE(c.is_deleted, 0) = 0
+                    WHERE c.id = ?''' + deleted_clause + '''
                     GROUP BY c.id
                 ''', (customer_id,))
                 

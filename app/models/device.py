@@ -42,6 +42,10 @@ class Device(BaseModel):
         self.appearance_tags = kwargs.get('appearance_tags')
         self.comment = kwargs.get('comment')
         self.created_at = kwargs.get('created_at')
+        self.is_deleted = int(kwargs.get('is_deleted') or 0)
+        self.deleted_at = kwargs.get('deleted_at')
+        self.deleted_by = kwargs.get('deleted_by')
+        self.deleted_reason = kwargs.get('deleted_reason')
         self.device_type = kwargs.get('device_type')
         self.device_brand = kwargs.get('device_brand')
         self.customer_name = kwargs.get('customer_name')
@@ -73,6 +77,7 @@ class Device(BaseModel):
                         d.symptom_tags,
                         d.appearance_tags,
                         d.comment,
+                        COALESCE(d.is_deleted, 0) AS is_deleted,
                         dt.name AS device_type,
                         db.name AS device_brand,
                         d.created_at,
@@ -95,20 +100,25 @@ class Device(BaseModel):
             return None
     
     @classmethod
-    def get_by_customer_id(cls, customer_id: int) -> List['Device']:
+    def get_by_customer_id(
+        cls, customer_id: int, include_deleted: bool = False
+    ) -> List['Device']:
         """
         Получает все устройства клиента.
         
         Args:
             customer_id: ID клиента
+            include_deleted: вернуть архивные устройства (для восстановления)
             
         Returns:
             Список устройств
         """
         try:
+            # Архивные устройства по умолчанию не видны; include_deleted нужен для восстановления.
+            deleted_clause = "" if include_deleted else " AND COALESCE(d.is_deleted, 0) = 0"
             with get_db_connection(row_factory=sqlite3.Row) as conn:
                 cursor = conn.cursor()
-                cursor.execute('''
+                cursor.execute(f'''
                     SELECT 
                         d.id,
                         d.serial_number,
@@ -119,13 +129,14 @@ class Device(BaseModel):
                         d.symptom_tags,
                         d.appearance_tags,
                         d.comment,
+                        COALESCE(d.is_deleted, 0) AS is_deleted,
                         dt.name AS device_type,
                         db.name AS device_brand,
                         d.created_at
                     FROM devices AS d
                     LEFT JOIN device_types AS dt ON dt.id = d.device_type_id
                     LEFT JOIN device_brands AS db ON db.id = d.device_brand_id
-                    WHERE d.customer_id = ?
+                    WHERE d.customer_id = ?{deleted_clause}
                     ORDER BY d.created_at DESC
                 ''', (customer_id,))
                 
@@ -211,6 +222,7 @@ class Device(BaseModel):
             'appearance_tags': self.appearance_tags,
             'comment': self.comment,
             'created_at': self.created_at,
+            'is_deleted': self.is_deleted,
             'device_type': self.device_type,
             'device_brand': self.device_brand,
             'customer_name': self.customer_name,

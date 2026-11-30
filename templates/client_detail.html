@@ -149,6 +149,11 @@
                             <button class="btn btn-info btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#editCustomerModal">
                                 <i class="fas fa-pen-to-square me-1"></i> Редактировать
                             </button>
+                            {% if customer.is_deleted %}
+                            <span class="badge text-bg-secondary fs-6 align-middle ms-2">
+                                <i class="fas fa-box-archive me-1"></i>В архиве
+                            </span>
+                            {% endif %}
                         </div>
                     </div>
 

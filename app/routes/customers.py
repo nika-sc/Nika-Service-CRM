@@ -172,10 +172,11 @@ def api_datatables_clients():
             f'onclick="event.stopPropagation();">{_html.escape(str(name))}</a>'
         )
         if is_deleted:
-            # Карточка архивного клиента скрыта — не даём битую ссылку.
+            # Карточка архивного клиента открывается, поэтому ссылка остаётся рабочей.
             name_html = (
+                f'<a href="/clients/{cid}" class="text-primary fw-bold text-decoration-none" '
+                f'onclick="event.stopPropagation();">{_html.escape(str(name))}</a> '
                 '<span class="badge text-bg-secondary me-1">В архиве</span>'
-                f'<span class="fw-bold">{_html.escape(str(name))}</span>'
             )
         if c.get('legal_name') and str(c.get('legal_name')) != str(name):
             name_html += (
@@ -288,8 +289,9 @@ def api_datatables_clients():
 @login_required
 @permission_required('view_customers')
 def client_detail(client_id):
-    """Детали клиента."""
-    customer = CustomerService.get_customer(client_id)
+    """Детали клиента (архивная карточка открывается с бейджем «В архиве»)."""
+    # include_deleted=True: из истории устройства можно перейти в карточку архивного клиента.
+    customer = CustomerService.get_customer(client_id, include_deleted=True)
     if not customer:
         return redirect(url_for('customers.clients'))
 
@@ -301,7 +303,9 @@ def client_detail(client_id):
     device_brands = []
     symptoms = []
     appearance_tags = []
-    stats = CustomerService.get_customer_statistics(client_id)
+    stats = CustomerService.get_customer_statistics(
+        client_id, include_deleted=True
+    )
     
     customer_dict = customer.to_dict()
     customer_dict['orders_count'] = len(orders) if orders else 0
@@ -742,9 +746,29 @@ def api_device_detail(client_id, device_id):
                 logger.warning(f"Попытка удалить устройство {device_id} клиента {device.customer_id} от имени клиента {client_id}")
                 return jsonify({'success': False, 'error': 'Устройство не принадлежит этому клиенту'}), 403
             
+            # Архивированию мешают только активные заявки. Мягко удалённые (is_deleted=1)
+            # не считаем — иначе устройство с удалёнными заявками не уходит в архив.
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM orders
+                    WHERE device_id = ?
+                      AND (is_deleted = 0 OR is_deleted IS NULL)
+                    """,
+                    (device_id,),
+                )
+                active_orders = int(cursor.fetchone()[0] or 0)
+            if active_orders > 0:
+                return jsonify({
+                    'success': False,
+                    'error': 'Нельзя удалить устройство с активными заявками. Сначала закройте или удалите заявки.',
+                }), 400
+
             DeviceService.delete_device(device_id)
-            logger.info(f"Устройство {device_id} успешно удалено для клиента {client_id}")
-            return jsonify({'success': True}), 200
+            logger.info(f"Устройство {device_id} перемещено в архив для клиента {client_id}")
+            return jsonify({'success': True, 'message': 'Устройство перемещено в архив'}), 200
         except ValidationError as e:
             logger.error(f"Ошибка валидации при удалении устройства {device_id}: {e}")
             return jsonify({'success': False, 'error': str(e)}), 400
@@ -757,4 +781,25 @@ def api_device_detail(client_id, device_id):
         except Exception as e:
             logger.exception(f"Неожиданная ошибка при удалении устройства {device_id}: {e}")
             return api_internal_error(e)
+
+
+@bp.route('/api/clients/<int:client_id>/devices/<int:device_id>/restore', methods=['POST'])
+@login_required
+@permission_required('edit_customers')
+def api_restore_device(client_id, device_id):
+    """Возвращает устройство клиента из архива."""
+    try:
+        device = DeviceService.get_device(device_id)
+        if not device:
+            return jsonify({'success': False, 'error': 'Устройство не найдено'}), 404
+        if device.customer_id != client_id:
+            return jsonify({'success': False, 'error': 'Устройство не принадлежит этому клиенту'}), 403
+
+        DeviceService.restore_device(device_id)
+        return jsonify({'success': True, 'message': 'Устройство восстановлено из архива'})
+    except (ValidationError, NotFoundError) as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception:
+        logger.exception("Ошибка при восстановлении устройства")
+        return jsonify({'success': False, 'error': 'Internal server error'}), 500
 

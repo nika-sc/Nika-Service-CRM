@@ -31,17 +31,18 @@ class DeviceService:
         return Device.get_by_id(device_id)
     
     @staticmethod
-    def get_customer_devices(customer_id: int) -> List[Device]:
+    def get_customer_devices(customer_id: int, include_deleted: bool = False) -> List[Device]:
         """
         Получает все устройства клиента.
         
         Args:
             customer_id: ID клиента
+            include_deleted: показать архивные устройства
             
         Returns:
             Список устройств
         """
-        return Device.get_by_customer_id(customer_id)
+        return Device.get_by_customer_id(customer_id, include_deleted=include_deleted)
     
     @staticmethod
     def get_device_orders(device_id: int) -> List[Dict]:
@@ -304,104 +305,172 @@ class DeviceService:
     @staticmethod
     def delete_device(device_id: int) -> bool:
         """
-        Удаляет устройство.
-        
+        Архивирует устройство (физически не удаляет).
+
+        Заявки и история остаются: на devices ссылаются orders по FK.
+        Архивировать можно только устройство без активных (не удалённых) заявок.
+
         Args:
             device_id: ID устройства
-            
+
         Returns:
             True если успешно
-            
+
         Raises:
-            ValidationError: Если данные невалидны
+            ValidationError: Если ID невалиден или есть активные заявки
             NotFoundError: Если устройство не найдено
-            DatabaseError: Если произошла ошибка БД или есть связанные заявки
+            DatabaseError: Если произошла ошибка БД
         """
         if not device_id or device_id <= 0:
             raise ValidationError("Неверный ID устройства")
-        
-        # Проверяем существование устройства
+
+        # Архивное устройство тоже находим: повторное удаление идемпотентно.
         device = DeviceService.get_device(device_id)
         if not device:
             raise NotFoundError(f"Устройство с ID {device_id} не найдено")
-        
+
+        if getattr(device, 'is_deleted', 0):
+            return True
+
         try:
             from app.database.connection import get_db_connection
-            import sqlite3
-            
+            from app.utils.datetime_utils import get_moscow_now_str
+
             with get_db_connection() as conn:
                 cursor = conn.cursor()
-                
-                # Включаем поддержку внешних ключей для SQLite
-                cursor.execute('PRAGMA foreign_keys = ON')
-                
-                # Проверяем наличие связанных заявок
-                cursor.execute('SELECT COUNT(*) FROM orders WHERE device_id = ?', (device_id,))
-                orders_count = cursor.fetchone()[0]
-                
-                if orders_count > 0:
-                    raise DatabaseError(
-                        f"Невозможно удалить устройство: на него ссылаются {orders_count} заявок. "
-                        f"Сначала удалите или измените связанные заявки."
+
+                # Архивированию мешают только активные заявки. Мягко удалённые (is_deleted=1)
+                # не считаем — иначе устройство навсегда остаётся «с заявками».
+                cursor.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM orders
+                    WHERE device_id = ?
+                      AND (is_deleted = 0 OR is_deleted IS NULL)
+                    """,
+                    (device_id,),
+                )
+                active_orders = int(cursor.fetchone()[0] or 0)
+
+                if active_orders > 0:
+                    raise ValidationError(
+                        "Нельзя удалить устройство с активными заявками. "
+                        "Сначала закройте или удалите заявки."
                     )
-                
-                # Удаляем устройство
-                cursor.execute('DELETE FROM devices WHERE id = ?', (device_id,))
-                conn.commit()
-                
-                if cursor.rowcount == 0:
-                    raise NotFoundError(f"Устройство с ID {device_id} не найдено")
-                
-                # Очищаем кэш
-                clear_cache(key_prefix='device')
-                
-                # Логируем удаление устройства
+
                 try:
                     from flask_login import current_user
-                    user_id = current_user.id if hasattr(current_user, 'is_authenticated') and current_user.is_authenticated else None
-                    username = current_user.username if hasattr(current_user, 'is_authenticated') and current_user.is_authenticated else None
-                    ActionLogService.log_action(
-                        user_id=user_id,
-                        username=username,
-                        action_type='delete',
-                        entity_type='device',
-                        entity_id=device_id,
-                        details={
-                            'customer_id': device.customer_id,
-                            'device_type_id': device.device_type_id,
-                            'device_brand_id': device.device_brand_id,
-                            'serial_number': device.serial_number
-                        }
+
+                    deleted_by = (
+                        current_user.id
+                        if hasattr(current_user, 'is_authenticated') and current_user.is_authenticated
+                        else None
                     )
-                except Exception as e:
-                    logger.warning(f"Не удалось залогировать удаление устройства: {e}")
-                
-                return True
+                except Exception:
+                    deleted_by = None
+
+                # Физически не удаляем: на devices ссылаются orders (в т.ч. удалённые) по FK.
+                cursor.execute(
+                    """
+                    UPDATE devices
+                    SET is_deleted = 1,
+                        deleted_at = ?,
+                        deleted_by = ?,
+                        deleted_reason = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        get_moscow_now_str(),
+                        deleted_by,
+                        'Архивирование устройства',
+                        device_id,
+                    ),
+                )
+                conn.commit()
+
+                if cursor.rowcount == 0:
+                    raise NotFoundError(f"Устройство с ID {device_id} не найдено")
+
+            # Очищаем кэш
+            clear_cache(key_prefix='device')
+
+            # Логируем архивирование устройства
+            try:
+                from flask_login import current_user
+                user_id = current_user.id if hasattr(current_user, 'is_authenticated') and current_user.is_authenticated else None
+                username = current_user.username if hasattr(current_user, 'is_authenticated') and current_user.is_authenticated else None
+                ActionLogService.log_action(
+                    user_id=user_id,
+                    username=username,
+                    action_type='delete',
+                    entity_type='device',
+                    entity_id=device_id,
+                    details={
+                        'customer_id': device.customer_id,
+                        'device_type_id': device.device_type_id,
+                        'device_brand_id': device.device_brand_id,
+                        'serial_number': device.serial_number,
+                        'archived': True
+                    }
+                )
+            except Exception as e:
+                logger.warning(f"Не удалось залогировать удаление устройства: {e}")
+
+            return True
         except (ValidationError, NotFoundError, DatabaseError):
             raise
-        except sqlite3.Error as e:
-            error_msg = str(e)
-            if 'FOREIGN KEY constraint failed' in error_msg:
-                # Пытаемся получить количество связанных заявок для более понятного сообщения
-                try:
-                    with get_db_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute('SELECT COUNT(*) FROM orders WHERE device_id = ?', (device_id,))
-                        orders_count = cursor.fetchone()[0]
-                        raise DatabaseError(
-                            f"Невозможно удалить устройство: на него ссылаются {orders_count} заявок. "
-                            f"Сначала удалите или измените связанные заявки."
-                        )
-                except DatabaseError:
-                    raise
-                except Exception:
-                    raise DatabaseError(
-                        "Невозможно удалить устройство: на него ссылаются заявки. "
-                        "Сначала удалите или измените связанные заявки."
-                    )
-            logger.error(f"Ошибка БД при удалении устройства {device_id}: {e}")
-            raise DatabaseError(f"Ошибка базы данных: {e}")
         except Exception as e:
-            logger.error(f"Неожиданная ошибка при удалении устройства {device_id}: {e}")
+            logger.error(f"Ошибка при удалении устройства {device_id}: {e}")
             raise DatabaseError(f"Ошибка при удалении устройства: {e}")
+
+    @staticmethod
+    def restore_device(device_id: int) -> bool:
+        """
+        Возвращает устройство из архива.
+
+        Args:
+            device_id: ID устройства
+
+        Returns:
+            True, если запись обновлена
+        """
+        if not device_id or device_id <= 0:
+            raise ValidationError("Неверный ID устройства")
+
+        from app.database.connection import get_db_connection
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE devices
+                SET is_deleted = 0,
+                    deleted_at = NULL,
+                    deleted_by = NULL,
+                    deleted_reason = NULL
+                WHERE id = ?
+                """,
+                (device_id,),
+            )
+            conn.commit()
+            restored = cursor.rowcount > 0
+
+        if restored:
+            clear_cache(key_prefix='device')
+            try:
+                from flask_login import current_user
+                user_id = current_user.id if hasattr(current_user, 'is_authenticated') and current_user.is_authenticated else None
+                username = current_user.username if hasattr(current_user, 'is_authenticated') and current_user.is_authenticated else None
+                ActionLogService.log_action(
+                    user_id=user_id,
+                    username=username,
+                    action_type='update',
+                    entity_type='device',
+                    entity_id=device_id,
+                    details={'archived': False}
+                )
+            except Exception as e:
+                logger.warning(f"Не удалось залогировать восстановление устройства: {e}")
+
+        return restored
 

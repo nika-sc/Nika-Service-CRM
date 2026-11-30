@@ -372,7 +372,11 @@ CREATE TABLE public.devices (
     password text,
     symptom_tags text,
     appearance_tags text,
-    comment text
+    comment text,
+    is_deleted integer DEFAULT 0,
+    deleted_at timestamp without time zone,
+    deleted_by integer,
+    deleted_reason text
 );
 
 
@@ -3230,6 +3234,7 @@ COPY public.schema_migrations_pg (version, name, applied_at) FROM stdin;
 024	order_customer_emails	2026-08-22 00:00:00
 025	locale_settings	2026-08-24 00:00:00
 026	customer_soft_delete	2026-11-29 00:00:00
+027	device_soft_delete	2026-11-30 00:00:00
 \.
 
 
@@ -4666,6 +4671,13 @@ CREATE INDEX devices_idx_devices_serial_number_pg ON public.devices USING btree 
 --
 
 CREATE INDEX devices_idx_devices_serial_pg ON public.devices USING btree (serial_number);
+
+
+--
+-- Name: devices_idx_devices_is_deleted_pg; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX devices_idx_devices_is_deleted_pg ON public.devices USING btree (is_deleted);
 
 
 --

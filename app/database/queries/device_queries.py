@@ -24,7 +24,8 @@ class DeviceQueries:
         device_type_id: Optional[int] = None,
         device_brand_id: Optional[int] = None,
         page: int = 1,
-        per_page: int = 50
+        per_page: int = 50,
+        include_deleted: bool = False
     ) -> Dict:
         """
         Получает список устройств с данными клиента и заявками (оптимизация N+1).
@@ -35,6 +36,7 @@ class DeviceQueries:
             device_brand_id: Фильтр по бренду
             page: Номер страницы
             per_page: Количество элементов на странице
+            include_deleted: показывать архивные устройства (по умолчанию скрыты)
             
         Returns:
             Словарь с данными: items, total, page, per_page, pages
@@ -42,6 +44,10 @@ class DeviceQueries:
         offset = (page - 1) * per_page
         where_clauses = []
         params = []
+        
+        # Архивные устройства скрыты из рабочего списка, но доступны при include_deleted.
+        if not include_deleted:
+            where_clauses.append('COALESCE(d.is_deleted, 0) = 0')
         
         if customer_id:
             where_clauses.append('d.customer_id = ?')
@@ -79,6 +85,7 @@ class DeviceQueries:
                         d.device_brand_id,
                         d.serial_number,
                         d.created_at,
+                        COALESCE(d.is_deleted, 0) AS is_deleted,
                         c.name AS customer_name,
                         c.phone AS customer_phone,
                         dt.name AS device_type,
@@ -89,7 +96,9 @@ class DeviceQueries:
                     JOIN customers AS c ON c.id = d.customer_id
                     LEFT JOIN device_types AS dt ON dt.id = d.device_type_id
                     LEFT JOIN device_brands AS db ON db.id = d.device_brand_id
-                    LEFT JOIN orders AS o ON o.device_id = d.id AND (o.hidden = 0 OR o.hidden IS NULL)
+                    LEFT JOIN orders AS o ON o.device_id = d.id
+                        AND (o.hidden = 0 OR o.hidden IS NULL)
+                        AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                     {where_sql}
                     GROUP BY d.id
                     ORDER BY d.created_at DESC
@@ -112,6 +121,7 @@ class DeviceQueries:
                         'customer_phone': row['customer_phone'],
                         'device_type': row['device_type'],
                         'device_brand': row['device_brand'],
+                        'is_deleted': row['is_deleted'] or 0,
                         'orders_count': row['orders_count'] or 0,
                         'last_order_date': row['last_order_date']
                     })
@@ -225,6 +235,7 @@ class DeviceQueries:
                     FROM orders
                     WHERE device_id IN ({placeholders})
                       AND (hidden = 0 OR hidden IS NULL)
+                      AND (is_deleted = 0 OR is_deleted IS NULL)
                     GROUP BY device_id
                     """,
                     tuple(ids),
@@ -238,10 +249,12 @@ class DeviceQueries:
                     LEFT JOIN order_statuses os ON os.id = o.status_id
                     WHERE o.device_id IN ({placeholders})
                       AND (o.hidden = 0 OR o.hidden IS NULL)
+                      AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                       AND o.id IN (
                           SELECT MAX(id) FROM orders
                           WHERE device_id IN ({placeholders})
                             AND (hidden = 0 OR hidden IS NULL)
+                            AND (is_deleted = 0 OR is_deleted IS NULL)
                           GROUP BY device_id
                       )
                     """,

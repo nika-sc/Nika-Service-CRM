@@ -359,12 +359,13 @@ class CustomerService:
         return CustomerQueries.search_customers(query, limit, kind_filter=kind_filter)
     
     @staticmethod
-    def get_customer_statistics(customer_id: int) -> Dict:
+    def get_customer_statistics(customer_id: int, include_deleted: bool = False) -> Dict:
         """
         Получает статистику клиента.
         
         Args:
             customer_id: ID клиента
+            include_deleted: считать статистику и для архивного клиента
             
         Returns:
             Словарь со статистикой
@@ -372,7 +373,9 @@ class CustomerService:
         if not customer_id or customer_id <= 0:
             raise ValidationError("Неверный ID клиента")
         
-        return CustomerQueries.get_customer_statistics(customer_id)
+        return CustomerQueries.get_customer_statistics(
+            customer_id, include_deleted=include_deleted
+        )
     
     @staticmethod
     def create_customer(data: Dict) -> Customer:
