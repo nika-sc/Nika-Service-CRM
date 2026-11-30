@@ -61,6 +61,7 @@ class CustomerQueries:
         sort_by: str = 'name',
         sort_order: str = 'ASC',
         kind_filter: Optional[str] = None,
+        include_deleted: bool = False,
     ) -> Dict:
         """
         Получает список клиентов с устройствами и заявками (оптимизация N+1).
@@ -72,6 +73,7 @@ class CustomerQueries:
             sort_by: Поле для сортировки (name, phone, email, created_at)
             sort_order: Направление сортировки (ASC, DESC)
             kind_filter: person | ip | legal | orgs (ИП+юрлица) | None
+            include_deleted: показывать архивных клиентов (по умолчанию скрыты)
             
         Returns:
             Словарь с данными: items, total, page, per_page, pages
@@ -79,6 +81,10 @@ class CustomerQueries:
         offset = (page - 1) * per_page
         where_clauses = []
         params = []
+
+        # Архивные клиенты скрыты из рабочего списка, но доступны при include_deleted.
+        if not include_deleted:
+            where_clauses.append("COALESCE(c.is_deleted, 0) = 0")
 
         kind_filter = (kind_filter or "").strip().lower() or None
         if kind_filter == "orgs":
@@ -194,12 +200,16 @@ class CustomerQueries:
                         COALESCE(c.customer_kind, 'person') AS customer_kind,
                         c.inn,
                         c.legal_name,
+                        COALESCE(c.is_deleted, 0) AS is_deleted,
+                        c.deleted_at,
                         COUNT(DISTINCT d.id) AS devices_count,
                         COUNT(DISTINCT o.id) AS orders_count,
                         MAX(o.created_at) AS last_order_date
                     FROM customers AS c
                     LEFT JOIN devices AS d ON d.customer_id = c.id
-                    LEFT JOIN orders AS o ON o.customer_id = c.id AND (o.hidden = 0 OR o.hidden IS NULL)
+                    LEFT JOIN orders AS o ON o.customer_id = c.id
+                        AND (o.hidden = 0 OR o.hidden IS NULL)
+                        AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                     {where_sql}
                     GROUP BY c.id
                     ORDER BY {order_column} {sort_order}
@@ -221,6 +231,8 @@ class CustomerQueries:
                         'customer_kind': row['customer_kind'] or 'person',
                         'inn': row['inn'],
                         'legal_name': row['legal_name'],
+                        'is_deleted': row['is_deleted'] or 0,
+                        'deleted_at': row['deleted_at'],
                         'devices_count': row['devices_count'] or 0,
                         'orders_count': row['orders_count'] or 0,
                         'last_order_date': row['last_order_date']
@@ -280,10 +292,12 @@ class CustomerQueries:
                         ), 0) AS total_amount
                     FROM customers AS c
                     LEFT JOIN devices AS d ON d.customer_id = c.id
-                    LEFT JOIN orders AS o ON o.customer_id = c.id AND (o.hidden = 0 OR o.hidden IS NULL)
+                    LEFT JOIN orders AS o ON o.customer_id = c.id
+                        AND (o.hidden = 0 OR o.hidden IS NULL)
+                        AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                     LEFT JOIN order_statuses AS os ON os.id = o.status_id
                     LEFT JOIN payments AS p ON p.order_id = o.id
-                    WHERE c.id = ?
+                    WHERE c.id = ? AND COALESCE(c.is_deleted, 0) = 0
                     GROUP BY c.id
                 ''', (customer_id,))
                 
@@ -303,7 +317,9 @@ class CustomerQueries:
                 cursor.execute('''
                     SELECT MIN(created_at) AS first_order_date
                     FROM orders
-                    WHERE customer_id = ? AND (hidden = 0 OR hidden IS NULL)
+                    WHERE customer_id = ?
+                      AND (hidden = 0 OR hidden IS NULL)
+                      AND (is_deleted = 0 OR is_deleted IS NULL)
                 ''', (customer_id,))
                 first_order_row = cursor.fetchone()
                 days_since_first = 0
@@ -375,7 +391,9 @@ class CustomerQueries:
                         MIN(created_at) AS first_order_date,
                         MAX(created_at) AS last_order_date
                     FROM orders
-                    WHERE customer_id = ? AND (hidden = 0 OR hidden IS NULL)
+                    WHERE customer_id = ?
+                      AND (hidden = 0 OR hidden IS NULL)
+                      AND (is_deleted = 0 OR is_deleted IS NULL)
                 ''', (customer_id,))
                 date_row = cursor.fetchone()
                 first_order_date = date_row['first_order_date'] if date_row and date_row['first_order_date'] else None
@@ -485,7 +503,7 @@ class CustomerQueries:
                        OR (COALESCE(inn, '') LIKE ? OR COALESCE(inn, '') LIKE ? OR COALESCE(inn, '') LIKE ?)
                        OR ({phone_or})
                        OR (COALESCE(email, '') LIKE ? OR COALESCE(email, '') LIKE ? OR COALESCE(email, '') LIKE ?)
-                    ){kind_sql}
+                    ) AND COALESCE(is_deleted, 0) = 0{kind_sql}
                     ORDER BY name
                     LIMIT ?
                 ''', (

@@ -269,7 +269,11 @@ CREATE TABLE public.customers (
     wallet_cents bigint DEFAULT 0 NOT NULL,
     portal_password_changed bigint DEFAULT 0,
     portal_enabled bigint DEFAULT 0,
-    portal_password_hash text
+    portal_password_hash text,
+    is_deleted integer DEFAULT 0,
+    deleted_at timestamp without time zone,
+    deleted_by integer,
+    deleted_reason text
 );
 
 
@@ -3225,6 +3229,7 @@ COPY public.schema_migrations_pg (version, name, applied_at) FROM stdin;
 023	diagnostics_templates_seed	2026-08-22 00:00:00
 024	order_customer_emails	2026-08-22 00:00:00
 025	locale_settings	2026-08-24 00:00:00
+026	customer_soft_delete	2026-11-29 00:00:00
 \.
 
 
@@ -4542,6 +4547,13 @@ CREATE INDEX customer_wallet_transactions_idx_wallet_tx_payment_id_pg ON public.
 --
 
 CREATE INDEX customers_idx_customers_email_pg ON public.customers USING btree (email);
+
+
+--
+-- Name: customers_idx_customers_is_deleted_pg; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX customers_idx_customers_is_deleted_pg ON public.customers USING btree (is_deleted);
 
 
 --
@@ -6686,4 +6698,5 @@ WHERE phone_prefix IS NULL OR btrim(phone_prefix) = '';
 UPDATE general_settings
 SET currency_symbol = '₽'
 WHERE currency_symbol IS NULL OR btrim(currency_symbol) = '';
+
 

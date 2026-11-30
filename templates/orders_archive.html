@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}Архив заявок — Nika CRM{% endblock %}
+
+{% block content_header %}{% endblock %}
+
+{% block content %}
+    <div class="container-fluid">
+        <div class="d-flex align-items-center flex-wrap gap-2 mb-3">
+            <h3 class="mb-0"><i class="fas fa-archive me-2"></i>Архив заявок</h3>
+            <a href="{{ url_for('orders.all_orders', view='registry', status='all') }}" class="btn btn-outline-secondary btn-sm ms-auto">
+                <i class="fas fa-arrow-left me-1"></i>К списку заявок
+            </a>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">
+                    <i class="fas fa-trash-alt me-2"></i>Удалённые заявки ({{ orders|length }})
+                </h3>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-striped table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Номер</th>
+                                <th>Клиент</th>
+                                <th>Дата удаления</th>
+                                <th>Кто удалил</th>
+                                <th>Причина</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for order in orders %}
+                            <tr>
+                                <td><strong>#{{ order.order_id or order.id }}</strong></td>
+                                <td>
+                                    {{ order.customer_name or '—' }}
+                                    {% if order.customer_phone %}
+                                    <div class="small text-muted">{{ order.customer_phone }}</div>
+                                    {% endif %}
+                                </td>
+                                <td>{{ order.deleted_at|format_date(true) if order.deleted_at else '—' }}</td>
+                                <td>{{ order.deleted_by_name or '—' }}</td>
+                                <td>{{ order.deleted_reason or '—' }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="5" class="text-center text-muted py-4">В архиве пока нет заявок</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+{% endblock %}

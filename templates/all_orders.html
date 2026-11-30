@@ -541,10 +541,15 @@
                                 <div class="card-body py-2">
                                     <div class="d-flex align-items-center flex-wrap gap-2">
                                         <!-- Кнопка слева -->
-                                        <div class="flex-shrink-0">
+                                        <div class="flex-shrink-0 d-flex gap-2">
                                             <a href="/add_order" class="btn btn-success btn-sm">
                                                 <i class="fas fa-plus me-1"></i> Новая заявка
                                             </a>
+                                            {% if current_user.is_authenticated and current_user.role == 'admin' %}
+                                            <a href="{{ url_for('orders.orders_archive') }}" class="btn btn-outline-secondary btn-sm">
+                                                <i class="fas fa-archive me-1"></i> Архив заявок
+                                            </a>
+                                            {% endif %}
                                         </div>
                                         <!-- Форма сортировки справа -->
                                         <form method="get" action="/all_orders" id="registryFiltersForm" class="d-flex align-items-center gap-2 ms-lg-auto flex-wrap flex-lg-nowrap">

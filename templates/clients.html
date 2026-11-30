@@ -157,6 +157,11 @@
                                 <a href="{{ url_for('customers.clients', kind='legal') }}" class="btn btn-sm {% if kind_filter == 'legal' %}btn-primary{% else %}btn-outline-primary{% endif %}">Юрлица</a>
                                 <a href="{{ url_for('customers.organizations') }}" class="btn btn-sm {% if kind_filter == 'orgs' %}btn-primary{% else %}btn-outline-primary{% endif %}">Организации</a>
                             </div>
+                            <div class="form-check form-check-inline mt-3 ms-2">
+                                <input class="form-check-input" type="checkbox" id="showArchived"
+                                       {% if include_deleted %}checked{% endif %}>
+                                <label class="form-check-label small" for="showArchived">Показать архивных</label>
+                            </div>
                         </div>
                     </div>
 
@@ -399,6 +404,7 @@
             // Получаем поисковый запрос из URL
             const urlParams = new URLSearchParams(window.location.search);
             const searchQuery = urlParams.get('q') || '';
+            const archivedParam = {{ 'true' if include_deleted else 'false' }};
 
             // Регистрируем кастомный тип сортировки для использования data-order атрибутов из строки (tr)
             $.fn.dataTable.ext.type.order['data-order-row-pre'] = function(data, node) {
@@ -475,6 +481,7 @@
                     "type": "GET",
                     "data": function(d) {
                         if (kindFilter) d.kind = kindFilter;
+                        if (archivedParam) d.archived = '1';
                     }
                 },
                 "columns": [
@@ -547,6 +554,17 @@
                 searchTimeout = setTimeout(function() {
                     table.search(searchValue).draw();
                 }, 300);
+            });
+
+            // Переключатель «Показать архивных» сохраняет остальные параметры в URL
+            $('#showArchived').on('change', function() {
+                const url = new URL(window.location.href);
+                if (this.checked) {
+                    url.searchParams.set('archived', '1');
+                } else {
+                    url.searchParams.delete('archived');
+                }
+                window.location.href = url.toString();
             });
 
             {% if page_mode == 'organizations' %}
@@ -790,7 +808,7 @@
         }
 
         function deleteCustomer(customerId, customerName) {
-            if (!confirm(`Вы уверены, что хотите удалить клиента "${customerName}"?\n\nЭто действие нельзя отменить.`)) {
+            if (!confirm(`Переместить клиента "${customerName}" в архив?\n\nЗаявки и устройства сохранятся, клиента можно будет восстановить.`)) {
                 return;
             }
 
@@ -803,7 +821,7 @@
             .then(response => response.json())
             .then(result => {
                 if (result.success) {
-                    showNotification('Клиент успешно удален', 'success');
+                    showNotification(result.message || 'Клиент перемещён в архив', 'success');
                     setTimeout(() => {
                         window.location.reload();
                     }, 1000);
@@ -815,6 +833,32 @@
                 console.error('Ошибка:', error);
                 showNotification('Ошибка при удалении клиента', 'error');
             });
+        }
+
+        async function restoreCustomer(customerId) {
+            if (!confirm('Восстановить клиента из архива?')) {
+                return;
+            }
+            try {
+                const response = await fetch(`/api/customers/${customerId}/restore`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    }
+                });
+                const result = await response.json();
+                if (result.success) {
+                    showNotification(result.message || 'Клиент восстановлен из архива', 'success');
+                    setTimeout(() => {
+                        window.location.reload();
+                    }, 1000);
+                } else {
+                    showNotification(result.error || 'Не удалось восстановить клиента', 'error');
+                }
+            } catch (error) {
+                console.error('Ошибка:', error);
+                showNotification('Ошибка при восстановлении клиента', 'error');
+            }
         }
 
         function viewCustomerHistory(customerId) {

@@ -2,13 +2,14 @@
 Blueprint для работы с клиентами.
 """
 from flask import Blueprint, render_template, request, redirect, url_for, jsonify, flash, current_app
-from flask_login import login_required
+from flask_login import login_required, current_user
 from app.routes.main import permission_required
 from flask_wtf.csrf import CSRFError
 from app.services.customer_service import CustomerService
 from app.services.device_service import DeviceService
 from app.services.reference_service import ReferenceService
 from app.utils.validators import normalize_phone
+from app.utils.datetime_utils import get_moscow_now_str
 from app.utils.exceptions import ValidationError, NotFoundError, DatabaseError
 from app.utils.error_handlers import api_internal_error
 import logging
@@ -33,6 +34,7 @@ def format_phone_display(phone: str) -> str:
 def clients():
     """Список всех клиентов."""
     search_query = request.args.get('q', '').strip()
+    include_deleted = (request.args.get('archived') or '').strip() == '1'
     kind_filter = (request.args.get('kind') or '').strip().lower() or ''
     if kind_filter not in ('', 'person', 'ip', 'legal', 'orgs'):
         kind_filter = ''
@@ -41,6 +43,7 @@ def clients():
         customers=[],
         search_query=search_query,
         kind_filter=kind_filter,
+        include_deleted=include_deleted,
         page_mode='clients',
         page=1,
         pages=1,
@@ -54,10 +57,12 @@ def clients():
 def organizations():
     """Реестр организаций (ИП и юрлица) — те же клиенты с фильтром реквизитов."""
     search_query = request.args.get('q', '').strip()
+    include_deleted = (request.args.get('archived') or '').strip() == '1'
     return render_template('clients.html',
         customers=[],
         search_query=search_query,
         kind_filter='orgs',
+        include_deleted=include_deleted,
         page_mode='organizations',
         page=1,
         pages=1,
@@ -95,6 +100,7 @@ def api_datatables_clients():
     page = (start // length) + 1
 
     search_value = (request.args.get('search[value]', '') or '').strip()
+    archived = (request.args.get('archived') or '').strip() in ('1', 'true', 'yes')
     kind_filter = (request.args.get('kind') or '').strip().lower() or None
     if kind_filter not in ('person', 'ip', 'legal', 'orgs'):
         kind_filter = None
@@ -121,22 +127,28 @@ def api_datatables_clients():
         sort_by=sort_by,
         sort_order=sort_order,
         kind_filter=kind_filter,
+        include_deleted=archived,
     )
 
-    # recordsTotal: без search (с учётом kind)
+    # recordsTotal: без search (с учётом kind и фильтра архива)
+    archive_where = "" if archived else " AND COALESCE(is_deleted, 0) = 0"
     with get_db_connection(row_factory=sqlite3.Row) as conn:
         cursor = conn.cursor()
         if kind_filter == 'orgs':
             cursor.execute(
-                "SELECT COUNT(*) AS cnt FROM customers WHERE COALESCE(customer_kind, 'person') IN ('ip', 'legal')"
+                "SELECT COUNT(*) AS cnt FROM customers "
+                "WHERE COALESCE(customer_kind, 'person') IN ('ip', 'legal')" + archive_where
             )
         elif kind_filter in ('person', 'ip', 'legal'):
             cursor.execute(
-                "SELECT COUNT(*) AS cnt FROM customers WHERE COALESCE(customer_kind, 'person') = ?",
+                "SELECT COUNT(*) AS cnt FROM customers "
+                "WHERE COALESCE(customer_kind, 'person') = ?" + archive_where,
                 (kind_filter,),
             )
         else:
-            cursor.execute("SELECT COUNT(*) AS cnt FROM customers")
+            cursor.execute(
+                "SELECT COUNT(*) AS cnt FROM customers WHERE 1 = 1" + archive_where
+            )
         records_total = int(cursor.fetchone()['cnt'])
 
     records_filtered = int(result['total'])
@@ -153,11 +165,18 @@ def api_datatables_clients():
         last_order_date = c.get('last_order_date')
         ckind = c.get('customer_kind') or 'person'
         inn = (c.get('inn') or '').strip()
+        is_deleted = int(c.get('is_deleted') or 0)
 
         name_html = (
             f'<a href="/clients/{cid}" class="text-primary fw-bold text-decoration-none" '
             f'onclick="event.stopPropagation();">{_html.escape(str(name))}</a>'
         )
+        if is_deleted:
+            # Карточка архивного клиента скрыта — не даём битую ссылку.
+            name_html = (
+                '<span class="badge text-bg-secondary me-1">В архиве</span>'
+                f'<span class="fw-bold">{_html.escape(str(name))}</span>'
+            )
         if c.get('legal_name') and str(c.get('legal_name')) != str(name):
             name_html += (
                 f'<div class="small text-muted">{_html.escape(str(c.get("legal_name")))}</div>'
@@ -222,20 +241,29 @@ def api_datatables_clients():
         else:
             last_order_html = '<span class="text-muted" data-order="0">—</span>'
 
-        actions_html = (
-            '<div class="btn-group" role="group">'
-            f'<a href="/clients/{cid}" class="btn btn-sm btn-primary" title="Просмотр" onclick="event.stopPropagation();">'
-            '<i class="fas fa-eye"></i></a>'
-            f'<a href="/add_order?customer_id={cid}" class="btn btn-sm btn-success" title="Создать заявку" onclick="event.stopPropagation();">'
-            '<i class="fas fa-file-alt"></i></a>'
-            f'<button type="button" class="btn btn-sm btn-info" onclick="event.stopPropagation(); editCustomer({cid})" title="Редактировать">'
-            '<i class="fas fa-edit"></i></button>'
-            f'<button type="button" class="btn btn-sm btn-warning" onclick="event.stopPropagation(); viewCustomerHistory({cid})" title="История">'
-            '<i class="fas fa-history"></i></button>'
-            f'<button type="button" class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteCustomer({cid}, {_json.dumps(str(name))})" title="Удалить">'
-            '<i class="fas fa-trash"></i></button>'
-            '</div>'
-        )
+        if is_deleted:
+            # У архивного клиента доступно только восстановление.
+            actions_html = (
+                '<div class="btn-group" role="group">'
+                f'<button type="button" class="btn btn-sm btn-success" onclick="event.stopPropagation(); restoreCustomer({cid})" title="Восстановить">'
+                '<i class="fas fa-undo"></i> Восстановить</button>'
+                '</div>'
+            )
+        else:
+            actions_html = (
+                '<div class="btn-group" role="group">'
+                f'<a href="/clients/{cid}" class="btn btn-sm btn-primary" title="Просмотр" onclick="event.stopPropagation();">'
+                '<i class="fas fa-eye"></i></a>'
+                f'<a href="/add_order?customer_id={cid}" class="btn btn-sm btn-success" title="Создать заявку" onclick="event.stopPropagation();">'
+                '<i class="fas fa-file-alt"></i></a>'
+                f'<button type="button" class="btn btn-sm btn-info" onclick="event.stopPropagation(); editCustomer({cid})" title="Редактировать">'
+                '<i class="fas fa-edit"></i></button>'
+                f'<button type="button" class="btn btn-sm btn-warning" onclick="event.stopPropagation(); viewCustomerHistory({cid})" title="История">'
+                '<i class="fas fa-history"></i></button>'
+                f'<button type="button" class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteCustomer({cid}, {_json.dumps(str(name))})" title="Удалить">'
+                '<i class="fas fa-trash"></i></button>'
+                '</div>'
+            )
 
         data.append({
             "client": name_html,
@@ -480,29 +508,67 @@ def api_delete_client(client_id):
         if not customer:
             return jsonify({'success': False, 'error': 'Клиент не найден'}), 404
         
-        # Проверяем наличие связанных данных
-        if customer.orders_count and customer.orders_count > 0:
-            return jsonify({
-                'success': False, 
-                'error': 'Невозможно удалить клиента с существующими заявками'
-            }), 400
-        
-        if customer.devices_count and customer.devices_count > 0:
-            return jsonify({
-                'success': False, 
-                'error': 'Невозможно удалить клиента с существующими устройствами'
-            }), 400
-        
-        # Удаляем клиента
+        # Архивированию мешают только активные заявки. Мягко удалённые (is_deleted=1)
+        # не считаем — иначе клиент навсегда остаётся «с заявками».
         from app.database.connection import get_db_connection
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('DELETE FROM customers WHERE id = ?', (client_id,))
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                FROM orders
+                WHERE customer_id = ?
+                  AND (is_deleted = 0 OR is_deleted IS NULL)
+                """,
+                (client_id,),
+            )
+            active_orders = int(cursor.fetchone()[0] or 0)
+            if active_orders > 0:
+                return jsonify({
+                    'success': False,
+                    'error': 'Нельзя удалить клиента с активными заявками. Сначала закройте или удалите заявки.',
+                }), 400
+
+            # Физически не удаляем: на customers ссылаются orders (в т.ч. удалённые)
+            # и devices по FK. Устройства и историю не трогаем.
+            cursor.execute(
+                """
+                UPDATE customers
+                SET is_deleted = 1,
+                    deleted_at = ?,
+                    deleted_by = ?,
+                    deleted_reason = ?
+                WHERE id = ?
+                """,
+                (
+                    get_moscow_now_str(),
+                    getattr(current_user, 'id', None),
+                    'Архивирование клиента',
+                    client_id,
+                ),
+            )
             conn.commit()
-        
-        return jsonify({'success': True, 'message': 'Клиент успешно удален'})
-    except Exception as e:
+
+        return jsonify({'success': True, 'message': 'Клиент перемещён в архив'})
+    except Exception:
         logger.exception("Ошибка при удалении клиента")
+        return jsonify({'success': False, 'error': 'Internal server error'}), 500
+
+
+@bp.route('/api/customers/<int:client_id>/restore', methods=['POST'])
+@login_required
+@permission_required('edit_customers')
+def api_restore_client(client_id):
+    """Возвращает клиента из архива."""
+    try:
+        customer = CustomerService.get_customer(client_id, include_deleted=True)
+        if not customer:
+            return jsonify({'success': False, 'error': 'Клиент не найден'}), 404
+
+        CustomerService.restore_customer(client_id)
+        return jsonify({'success': True, 'message': 'Клиент восстановлен из архива'})
+    except Exception:
+        logger.exception("Ошибка при восстановлении клиента")
         return jsonify({'success': False, 'error': 'Internal server error'}), 500
 
 @bp.route('/api/customers/<int:client_id>/portal-password', methods=['POST'])

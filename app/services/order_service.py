@@ -837,10 +837,18 @@ class OrderService:
                 cursor = conn.cursor()
                 
                 # 1. Клиент (создаем или обновляем)
-                customer = Customer.get_by_phone(phone)
+                # include_deleted=True: иначе архивный клиент не найдётся по телефону
+                # и в базе появится дубль с тем же номером.
+                customer = Customer.get_by_phone(phone, include_deleted=True)
                 customer_was_created = False
                 if customer:
                     customer_id = customer.id
+                    if getattr(customer, 'is_deleted', 0):
+                        from app.services.customer_service import CustomerService
+                        CustomerService.restore_customer(customer_id)
+                        logger.info(
+                            "Клиент %s возвращён из архива при создании заявки", customer_id
+                        )
                     # Обновляем данные клиента
                     customer.update(name=customer_name, email=email)
                 else:

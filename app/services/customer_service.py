@@ -18,7 +18,7 @@ class CustomerService:
     """Сервис для работы с клиентами."""
     
     @staticmethod
-    def get_customer(customer_id: int) -> Optional[Customer]:
+    def get_customer(customer_id: int, include_deleted: bool = False) -> Optional[Customer]:
         """
         Получает клиента по ID.
         
@@ -26,25 +26,56 @@ class CustomerService:
         
         Args:
             customer_id: ID клиента
+            include_deleted: вернуть архивного клиента (для восстановления)
             
         Returns:
             Customer или None
         """
-        return Customer.get_by_id(customer_id)
+        return Customer.get_by_id(customer_id, include_deleted=include_deleted)
     
     @staticmethod
-    def get_customer_by_phone(phone: str) -> Optional[Customer]:
+    def get_customer_by_phone(phone: str, include_deleted: bool = False) -> Optional[Customer]:
         """
         Получает клиента по телефону.
         
         Args:
             phone: Номер телефона
+            include_deleted: вернуть архивного клиента
             
         Returns:
             Customer или None
         """
-        return Customer.get_by_phone(phone)
-    
+        return Customer.get_by_phone(phone, include_deleted=include_deleted)
+
+    @staticmethod
+    def restore_customer(customer_id: int) -> bool:
+        """
+        Возвращает клиента из архива.
+
+        Args:
+            customer_id: ID клиента
+
+        Returns:
+            True, если запись обновлена
+        """
+        from app.database.connection import get_db_connection
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE customers
+                SET is_deleted = 0,
+                    deleted_at = NULL,
+                    deleted_by = NULL,
+                    deleted_reason = NULL
+                WHERE id = ?
+                """,
+                (customer_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     @staticmethod
     def get_customer_orders(customer_id: int, limit: int = 50) -> List[Dict]:
         """
@@ -97,7 +128,9 @@ class CustomerService:
                         WHERE (is_cancelled = 0 OR is_cancelled IS NULL)
                         GROUP BY order_id
                     ) pay ON pay.order_id = o.id
-                    WHERE o.customer_id = ? AND (o.hidden = 0 OR o.hidden IS NULL)
+                    WHERE o.customer_id = ?
+                      AND (o.hidden = 0 OR o.hidden IS NULL)
+                      AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
                     ORDER BY o.created_at DESC
                     LIMIT ?
                 ''', (customer_id, limit))

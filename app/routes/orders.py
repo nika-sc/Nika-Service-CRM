@@ -1,7 +1,7 @@
 """
 Blueprint для работы с заявками и устройствами.
 """
-from flask import Blueprint, render_template, request, redirect, url_for, jsonify, flash, current_app, Response
+from flask import Blueprint, render_template, request, redirect, url_for, jsonify, flash, current_app, Response, abort
 from flask_login import login_required, current_user
 from collections import defaultdict
 from functools import wraps
@@ -894,6 +894,43 @@ def all_orders():
         logger.error(f"Ошибка при получении списка заявок: {e}", exc_info=True)
         flash('Ошибка при загрузке списка заявок', 'error')
         return render_template('errors/500.html'), 500
+
+
+@bp.route('/orders/archive')
+@login_required
+@permission_required('view_orders')
+def orders_archive():
+    """Архив мягко удалённых заявок — только для администратора."""
+    role = str(getattr(current_user, 'role', '') or '').strip().lower()
+    if role != 'admin':
+        abort(403)
+
+    try:
+        with get_db_connection(row_factory=sqlite3.Row) as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT
+                    o.id,
+                    o.order_id,
+                    o.deleted_at,
+                    o.deleted_reason,
+                    c.id AS customer_id,
+                    c.name AS customer_name,
+                    c.phone AS customer_phone,
+                    COALESCE(u.display_name, u.username) AS deleted_by_name
+                FROM orders o
+                LEFT JOIN customers c ON c.id = o.customer_id
+                LEFT JOIN users u ON u.id = o.deleted_by_id
+                WHERE COALESCE(o.is_deleted, 0) = 1
+                ORDER BY o.deleted_at DESC
+                LIMIT 200
+            ''')
+            rows = cursor.fetchall()
+        return render_template('orders_archive.html', orders=[dict(row) for row in rows])
+    except Exception as e:
+        logger.error("Ошибка при загрузке архива заявок: %s", e, exc_info=True)
+        flash('Не удалось загрузить архив заявок', 'error')
+        return redirect(url_for('orders.all_orders', view='registry', status='all'))
 
 
 def _format_date_ddmm(created_at) -> str:

@@ -51,6 +51,9 @@ class Customer(BaseModel):
         self.bik = kwargs.get('bik')
         self.checking_account = kwargs.get('checking_account')
         self.corr_account = kwargs.get('corr_account')
+        # Архив: клиент скрыт из списков, но его заявки и устройства сохраняются.
+        self.is_deleted = kwargs.get('is_deleted', 0) or 0
+        self.deleted_at = kwargs.get('deleted_at')
     
     def validate(self) -> None:
         """
@@ -85,20 +88,23 @@ class Customer(BaseModel):
             raise ValidationError("; ".join(errors))
     
     @classmethod
-    def get_by_id(cls, customer_id: int) -> Optional['Customer']:
+    def get_by_id(cls, customer_id: int, include_deleted: bool = False) -> Optional['Customer']:
         """
         Получает клиента по ID.
         
         Args:
             customer_id: ID клиента
+            include_deleted: вернуть архивного клиента (для восстановления)
             
         Returns:
             Customer или None
         """
         try:
+            # Архивные клиенты по умолчанию не видны; include_deleted нужен для восстановления.
+            deleted_clause = "" if include_deleted else " AND COALESCE(c.is_deleted, 0) = 0"
             with get_db_connection(row_factory=sqlite3.Row) as conn:
                 cursor = conn.cursor()
-                cursor.execute('''
+                cursor.execute(f'''
                     SELECT 
                         c.*,
                         COALESCE(c.portal_enabled, 0) as portal_enabled,
@@ -107,8 +113,10 @@ class Customer(BaseModel):
                         COUNT(DISTINCT o.id) as orders_count
                     FROM customers c
                     LEFT JOIN devices d ON d.customer_id = c.id
-                    LEFT JOIN orders o ON o.customer_id = c.id AND (o.hidden = 0 OR o.hidden IS NULL)
-                    WHERE c.id = ?
+                    LEFT JOIN orders o ON o.customer_id = c.id
+                        AND (o.hidden = 0 OR o.hidden IS NULL)
+                        AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
+                    WHERE c.id = ?{deleted_clause}
                     GROUP BY c.id
                 ''', (customer_id,))
                 
@@ -121,12 +129,13 @@ class Customer(BaseModel):
             return None
     
     @classmethod
-    def get_by_phone(cls, phone: str) -> Optional['Customer']:
+    def get_by_phone(cls, phone: str, include_deleted: bool = False) -> Optional['Customer']:
         """
         Получает клиента по телефону.
         
         Args:
             phone: Номер телефона
+            include_deleted: вернуть архивного клиента (для восстановления)
             
         Returns:
             Customer или None
@@ -137,6 +146,7 @@ class Customer(BaseModel):
             if not variants:
                 return None
             placeholders = ",".join("?" * len(variants))
+            deleted_clause = "" if include_deleted else " AND COALESCE(c.is_deleted, 0) = 0"
             with get_db_connection(row_factory=sqlite3.Row) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
@@ -144,9 +154,14 @@ class Customer(BaseModel):
                     SELECT 
                         c.*,
                         COALESCE(c.portal_enabled, 0) as portal_enabled,
-                        COALESCE(c.portal_password_changed, 0) as portal_password_changed
+                        COALESCE(c.portal_password_changed, 0) as portal_password_changed,
+                        COUNT(DISTINCT o.id) as orders_count
                     FROM customers c
-                    WHERE c.phone IN ({placeholders})
+                    LEFT JOIN orders o ON o.customer_id = c.id
+                        AND (o.hidden = 0 OR o.hidden IS NULL)
+                        AND (o.is_deleted = 0 OR o.is_deleted IS NULL)
+                    WHERE c.phone IN ({placeholders}){deleted_clause}
+                    GROUP BY c.id
                     ''',
                     tuple(variants),
                 )
